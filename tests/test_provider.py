@@ -1312,6 +1312,36 @@ class TestDiscoverGenericContextLength:
         _patch_urlopen_error(monkeypatch)
         assert discover_generic_context_length("http://h/v1", "m", False) is None
 
+    @staticmethod
+    def _capture_auth_header(monkeypatch, seen):
+        @contextlib.contextmanager
+        def _fake_urlopen(req, timeout=10):
+            seen["auth"] = req.get_header("Authorization")
+            resp = MagicMock()
+            resp.read.return_value = json.dumps(
+                {"data": [{"id": "m", "max_context_length": 256000}]}
+            ).encode()
+            yield resp
+
+        monkeypatch.setattr(agent.urllib.request, "urlopen", _fake_urlopen)
+
+    def test_sends_bearer_token_when_key_given(self, monkeypatch):
+        """Hosted endpoints answer /models with 401 unless we authenticate."""
+        seen = {}
+        self._capture_auth_header(monkeypatch, seen)
+        length = discover_generic_context_length(
+            "http://h/v1", "m", False, api_key="sk-test"
+        )
+        assert length == 256000
+        assert seen["auth"] == "Bearer sk-test"
+
+    def test_no_auth_header_without_key(self, monkeypatch):
+        """Local servers stay header-free when no key is configured."""
+        seen = {}
+        self._capture_auth_header(monkeypatch, seen)
+        assert discover_generic_context_length("http://h/v1", "m", False) == 256000
+        assert seen["auth"] is None
+
 
 class TestDiscoverLlamacppContextLength:
     """Reading n_ctx from a llama.cpp server's /props endpoint."""
@@ -1333,6 +1363,35 @@ class TestDiscoverLlamacppContextLength:
     def test_unreachable_returns_none(self, monkeypatch):
         _patch_urlopen_error(monkeypatch)
         assert discover_llamacpp_context_length("http://h:8080", False) is None
+
+    def test_sends_bearer_token_when_key_given(self, monkeypatch):
+        """An auth proxy in front of llama-server requires the token."""
+        seen = {}
+
+        @contextlib.contextmanager
+        def _fake_urlopen(req, timeout=10):
+            seen["auth"] = req.get_header("Authorization")
+            resp = MagicMock()
+            resp.read.return_value = json.dumps({"n_ctx": 8192}).encode()
+            yield resp
+
+        monkeypatch.setattr(agent.urllib.request, "urlopen", _fake_urlopen)
+        assert discover_llamacpp_context_length("http://h:8080", False, "k") == 8192
+        assert seen["auth"] == "Bearer k"
+
+    def test_no_auth_header_without_key(self, monkeypatch):
+        seen = {}
+
+        @contextlib.contextmanager
+        def _fake_urlopen(req, timeout=10):
+            seen["auth"] = req.get_header("Authorization")
+            resp = MagicMock()
+            resp.read.return_value = json.dumps({"n_ctx": 8192}).encode()
+            yield resp
+
+        monkeypatch.setattr(agent.urllib.request, "urlopen", _fake_urlopen)
+        assert discover_llamacpp_context_length("http://h:8080", False) == 8192
+        assert seen["auth"] is None
 
 
 _WITH_CATALOG_FALLBACK = pytest.mark.parametrize(
@@ -1560,12 +1619,54 @@ class TestGenericProviderRouting:
         monkeypatch.setattr(
             agent,
             "discover_generic_context_length",
-            lambda api_base, model_id, verbose: 262144,
+            lambda api_base, model_id, verbose, api_key=None: 262144,
         )
         _, _, _, context_length, _ = resolve_provider(
             "generic", "m", None, "http://host:9000", None, False
         )
         assert context_length == 262144
+
+    def test_resolve_provider_passes_key_to_discovery(self, monkeypatch):
+        """The discovery probe must authenticate with the same key as chat."""
+        seen = {}
+
+        def _spy(api_base, model_id, verbose, api_key=None):
+            seen["api_key"] = api_key
+            return 128000
+
+        monkeypatch.setattr(agent, "discover_generic_context_length", _spy)
+        _, _, resolved, context_length, _ = resolve_provider(
+            "generic", "m", "sk-explicit", "http://host:9000", None, False
+        )
+        assert seen["api_key"] == "sk-explicit"
+        assert resolved == "sk-explicit"
+        assert context_length == 128000
+
+    def test_resolve_provider_passes_env_key_to_discovery(self, monkeypatch):
+        """A key from OPENAI_API_KEY is used for the probe when none is passed."""
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+        seen = {}
+
+        def _spy(api_base, model_id, verbose, api_key=None):
+            seen["api_key"] = api_key
+            return None
+
+        monkeypatch.setattr(agent, "discover_generic_context_length", _spy)
+        resolve_provider("generic", "m", None, "http://host:9000", None, False)
+        assert seen["api_key"] == "sk-env"
+
+    def test_resolve_provider_discovery_without_key(self, monkeypatch):
+        """No key configured: the probe runs unauthenticated (local servers)."""
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        seen = {}
+
+        def _spy(api_base, model_id, verbose, api_key=None):
+            seen["api_key"] = api_key
+            return None
+
+        monkeypatch.setattr(agent, "discover_generic_context_length", _spy)
+        resolve_provider("generic", "m", None, "http://host:9000", None, False)
+        assert seen["api_key"] is None
 
     def test_resolve_provider_explicit_context_skips_discovery(self, monkeypatch):
         """An explicit max_context_tokens must not trigger discovery."""
@@ -3272,6 +3373,24 @@ class TestLlamacppProviderRouting:
     def test_context_length_from_flag(self):
         _, _, _, ctx, _ = resolve_provider("llamacpp", "m", None, None, 32768, False)
         assert ctx == 32768
+
+    def test_discovery_probe_receives_api_key(self, monkeypatch):
+        """A key passed for an auth-protected llama-server reaches both probes."""
+        seen = {}
+
+        def _spy_props(*args, **kwargs):
+            seen["props_key"] = args[2] if len(args) > 2 else kwargs.get("api_key")
+            return None
+
+        def _spy_models(*args, **kwargs):
+            seen["models_key"] = args[3] if len(args) > 3 else kwargs.get("api_key")
+            return None
+
+        monkeypatch.setattr(agent, "discover_llamacpp_context_length", _spy_props)
+        monkeypatch.setattr(agent, "discover_generic_context_length", _spy_models)
+        resolve_provider("llamacpp", "m", "sk-llama", None, None, False)
+        assert seen["props_key"] == "sk-llama"
+        assert seen["models_key"] == "sk-llama"
 
     def test_discovery_failure_raises(self):
         from swival.report import AgentError

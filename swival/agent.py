@@ -4734,15 +4734,19 @@ def discover_llamacpp_model(base_url, verbose):
     return None
 
 
-def _fetch_json(url, verbose):
+def _fetch_json(url, verbose, api_key=None):
     """GET *url* and parse the JSON body, returning None on any failure.
 
     Shared by the best-effort context-window probes against local model
     servers: the timeout is short because these endpoints are local and the
     result is optional, so a slow or absent server must not stall startup.
+    When *api_key* is given it is sent as a Bearer token, because hosted
+    OpenAI-compatible endpoints (Mistral, OpenRouter, ...) answer the model
+    list with 401 otherwise.
     """
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     try:
-        req = urllib.request.Request(url)
+        req = urllib.request.Request(url, headers=headers)
         with urllib.request.urlopen(req, timeout=3) as resp:
             return json.loads(resp.read().decode())
     except (OSError, ValueError) as e:
@@ -4751,18 +4755,20 @@ def _fetch_json(url, verbose):
         return None
 
 
-def discover_generic_context_length(api_base, model_id, verbose):
+def discover_generic_context_length(api_base, model_id, verbose, api_key=None):
     """Read a model's context window from an OpenAI-compatible /v1/models list.
 
     Servers such as mlx_lm, vLLM, and SGLang advertise the loaded context size
     per model. Different servers use different keys for it, so we probe the
     common ones. Returns None on any failure or when the field is absent, since
     the generic provider may point at a server that exposes none of this.
+    *api_key* authenticates the request against hosted endpoints (Mistral,
+    OpenRouter, ...) whose model list otherwise answers 401.
     """
     url = f"{api_base.rstrip('/')}/models"
     if verbose:
         fmt.model_info(f"Querying {url} for the model's context window...")
-    data = _fetch_json(url, verbose)
+    data = _fetch_json(url, verbose, api_key)
     if data is None:
         return None
 
@@ -4787,18 +4793,19 @@ def discover_generic_context_length(api_base, model_id, verbose):
     return None
 
 
-def discover_llamacpp_context_length(base_url, verbose):
+def discover_llamacpp_context_length(base_url, verbose, api_key=None):
     """Read the loaded context size from a llama.cpp server's /props endpoint.
 
     llama-server reports the runtime context in
     default_generation_settings.n_ctx (and an older top-level n_ctx). This is
     the size the server was actually launched with, which is what we want for
-    budgeting. Returns None on any failure.
+    budgeting. Returns None on any failure. *api_key* authenticates servers
+    that sit behind an auth proxy.
     """
     url = f"{base_url.rstrip('/')}/props"
     if verbose:
         fmt.model_info(f"Querying {url} for the model's context window...")
-    data = _fetch_json(url, verbose)
+    data = _fetch_json(url, verbose, api_key)
     if data is None:
         return None
 
@@ -9291,8 +9298,8 @@ def resolve_provider(
         context_length = max_context_tokens
         if context_length is None:
             context_length = discover_llamacpp_context_length(
-                api_base.removesuffix("/v1"), verbose
-            ) or discover_generic_context_length(api_base, model_id, verbose)
+                api_base.removesuffix("/v1"), verbose, api_key
+            ) or discover_generic_context_length(api_base, model_id, verbose, api_key)
         resolved_key = None
 
     elif provider == "generic":
@@ -9304,12 +9311,15 @@ def resolve_provider(
             )
         api_base = _normalize_openai_base(base_url)
         model_id = model
+        # Resolve the key before the discovery probe: hosted endpoints
+        # (Mistral, OpenRouter, ...) reject unauthenticated model-list
+        # requests, and chat calls authenticate with this same key.
+        resolved_key = api_key or os.environ.get("OPENAI_API_KEY")
         context_length = max_context_tokens
         if context_length is None:
             context_length = discover_generic_context_length(
-                api_base, model_id, verbose
+                api_base, model_id, verbose, resolved_key
             )
-        resolved_key = api_key or os.environ.get("OPENAI_API_KEY")
 
     elif provider == "applefm":
         # Private Cloud Compute ("pcc") is the only model with enough room to do
@@ -9317,6 +9327,7 @@ def resolve_provider(
         # experimental at best. Default to pcc when no model is named.
         model_id = model or "pcc"
         api_base = _normalize_openai_base(base_url or _APPLEFM_DEFAULT_BASE)
+        resolved_key = api_key
         context_length = max_context_tokens
         if context_length is None:
             # The server does not report context length through /v1/models, so
@@ -9324,9 +9335,8 @@ def resolve_provider(
             # the on-device model. Either can be overridden with
             # --max-context-tokens.
             context_length = discover_generic_context_length(
-                api_base, model_id, verbose
+                api_base, model_id, verbose, resolved_key
             ) or (4096 if model_id == "system" else 32768)
-        resolved_key = api_key
 
     elif provider == _GOOGLE_PROVIDER:
         if not model:
