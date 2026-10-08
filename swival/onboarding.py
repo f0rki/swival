@@ -61,6 +61,12 @@ _PROVIDERS = [
         "easy model sampling and cost/performance tradeoffs",
     ),
     (
+        "mistral",
+        "Mistral",
+        "Mistral's API (mistral-large, magistral, codestral, ...)",
+        "Mistral models with a Mistral API key",
+    ),
+    (
         "google",
         "Google Gemini",
         "Gemini through Google's API",
@@ -355,6 +361,8 @@ def _collect_settings() -> dict | None:
         _ask_anthropic(settings)
     elif provider_name == "openrouter":
         _ask_openrouter(settings)
+    elif provider_name == "mistral":
+        _ask_mistral(settings)
     elif provider_name == "google":
         _ask_google(settings)
     elif provider_name == "geap":
@@ -670,6 +678,26 @@ def _ask_model_browse_or_type(
         if idx == 0:
             model = _browse_models(provider, None, key)
     s["model"] = model or _prompt_text_required(f"Model (e.g. {example})")
+
+
+def _ask_mistral(s: dict) -> None:
+    idx = _prompt_choice(
+        "Model",
+        [
+            "Browse the Mistral catalog",
+            "Type a model id (e.g. mistral-large-latest)",
+        ],
+    )
+    model = None
+    if idx == 0:
+        model = _browse_models("mistral", None, os.environ.get("MISTRAL_API_KEY"))
+    s["model"] = model or _prompt_text_required(
+        "Model (e.g. mistral-large-latest)"
+    )
+
+    _ask_api_key(s, env_var="MISTRAL_API_KEY")
+
+    _ask_max_context(s, "mistral")
 
 
 def _ask_google(s: dict) -> None:

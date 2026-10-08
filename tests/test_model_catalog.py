@@ -382,6 +382,75 @@ def test_google_catalog_strips_models_prefix(monkeypatch):
     assert [e.id for e in catalog.entries] == ["gemini-3-flash", "gemini-3-pro"]
 
 
+def test_mistral_requires_key(monkeypatch):
+    monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
+    with pytest.raises(mc.CatalogUnavailable) as exc:
+        mc.list_models("mistral")
+    assert "API key" in str(exc.value)
+
+
+def test_mistral_catalog(monkeypatch):
+    payload = {
+        "object": "list",
+        "data": [
+            {
+                "id": "mistral-large-latest",
+                "name": "Mistral Large",
+                "max_context_length": 262144,
+                "capabilities": {"function_calling": True, "vision": True},
+            },
+            {
+                "id": "ministral-3b-latest",
+                "max_context_length": 131072,
+                "capabilities": {"function_calling": False},
+            },
+            {"object": "model"},  # no id: skipped
+        ],
+    }
+    seen = {}
+
+    def spy_get_json(url, api_key, timeout):
+        seen["url"] = url
+        seen["api_key"] = api_key
+        return payload
+
+    monkeypatch.setattr(mc, "_get_json", spy_get_json)
+    catalog = mc.list_models("mistral", api_key="sk-test")
+
+    assert seen["url"] == "https://api.mistral.ai/v1/models"
+    assert seen["api_key"] == "sk-test"
+    assert [e.id for e in catalog.entries] == [
+        "mistral-large-latest",
+        "ministral-3b-latest",
+    ]
+    big = catalog.entries[0]
+    assert big.display_name == "Mistral Large"
+    assert big.context_length == 262144
+    assert big.supports_tools is True
+    assert catalog.entries[1].supports_tools is False
+    assert mc.supports_listing("mistral")
+
+
+def test_mistral_catalog_custom_base_url(monkeypatch):
+    seen = {}
+
+    def spy_get_json(url, api_key, timeout):
+        seen["url"] = url
+        return {"data": [{"id": "m"}]}
+
+    monkeypatch.setattr(mc, "_get_json", spy_get_json)
+    mc.list_models(
+        "mistral", base_url="https://mistral.example.com", api_key="k", refresh=True
+    )
+    assert seen["url"] == "https://mistral.example.com/v1/models"
+
+
+def test_mistral_catalog_empty_raises(monkeypatch):
+    monkeypatch.setattr(mc, "_get_json", _fake_get_json({"/models": {"data": []}}))
+    with pytest.raises(mc.CatalogUnavailable):
+        mc.list_models("mistral", api_key="k")
+
+
 def test_generic_requires_base_url():
     with pytest.raises(mc.CatalogUnavailable):
         mc.list_models("generic")

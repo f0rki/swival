@@ -81,6 +81,7 @@ The first time you run `swival` on an interactive terminal with no config, a sho
 | `huggingface` | `HF_TOKEN` or `--api-key`                            | `--provider huggingface --model ORG/MODEL`                         |
 | `openrouter`  | `OPENROUTER_API_KEY` or `--api-key`                  | `--provider openrouter --model MODEL`                              |
 | `anthropic`   | `ANTHROPIC_API_KEY` or `--api-key`                   | `--provider anthropic --model MODEL`                               |
+| `mistral`     | `MISTRAL_API_KEY` or `--api-key`                     | `--provider mistral --model MODEL`                                 |
 | `google`      | `--api-key`, `GEMINI_API_KEY`, or `OPENAI_API_KEY`   | `--provider google --model MODEL`                                  |
 | `geap`        | Google Cloud ADC or `GOOGLE_APPLICATION_CREDENTIALS` | `--provider geap --gcp-project ID --location REGION --model MODEL` |
 | `chatgpt`     | browser auth on first run or `CHATGPT_API_KEY`       | `--provider chatgpt --model MODEL`                                 |
@@ -189,6 +190,22 @@ swival "Hello world" --provider anthropic --model claude-opus-5-5
 ```
 
 See [Providers](providers.md#anthropic) for extended thinking, gateways, and billing details.
+
+## Running with Mistral
+
+Mistral's hosted API serves `mistral-large`, `magistral` (reasoning), `codestral`, and more. Create an API key in the [Mistral console](https://console.mistral.ai/), then export it so Swival can authenticate.
+
+```sh
+export MISTRAL_API_KEY=...
+```
+
+Then pass the model you want to use.
+
+```sh
+swival "Hello world" --provider mistral --model mistral-large-latest
+```
+
+For a deeper look at Mistral-specific options, see [Providers](providers.md).
 
 ## Running with Google Gemini
 

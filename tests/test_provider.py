@@ -2079,6 +2079,425 @@ class TestGenericProviderValidation:
 
 
 # ---------------------------------------------------------------------------
+# Mistral provider
+# ---------------------------------------------------------------------------
+
+
+class TestMistralProviderRouting:
+    """The mistral provider routes through litellm's native mistral adapter.
+
+    Routing natively (model string ``mistral/<id>``) is what makes litellm
+    flatten Mistral's content-list responses (thinking + text blocks); the
+    generic ``openai/`` path passes the list through and crashes response
+    parsing.
+    """
+
+    def _mock_response(self):
+        choice = MagicMock()
+        choice.message = MagicMock(content="ok", tool_calls=None)
+        choice.finish_reason = "stop"
+        resp = MagicMock()
+        resp.choices = [choice]
+        return resp
+
+    def test_model_str_routes_as_mistral(self):
+        assert _resolve_model_str("mistral", "mistral-large-latest") == (
+            "mistral/mistral-large-latest"
+        )
+
+    def test_model_str_strips_double_prefix(self):
+        # A leading "mistral/" (litellm routing prefix) is not doubled.
+        assert _resolve_model_str("mistral", "mistral/mistral-large-latest") == (
+            "mistral/mistral-large-latest"
+        )
+
+    def test_mistral_routing(self):
+        with patch("litellm.completion") as mock_comp:
+            mock_comp.return_value = self._mock_response()
+            call_llm(
+                "https://api.mistral.ai/v1",
+                "mistral-large-latest",
+                [],
+                100,
+                0.5,
+                1.0,
+                None,
+                None,
+                False,
+                provider="mistral",
+                api_key="sk-mistral",
+            )
+            mock_comp.assert_called_once()
+            kwargs = mock_comp.call_args[1]
+            assert kwargs["model"] == "mistral/mistral-large-latest"
+            assert kwargs["api_key"] == "sk-mistral"
+            assert kwargs["api_base"] == "https://api.mistral.ai/v1"
+
+    def test_mistral_omits_api_base_when_unset(self):
+        with patch("litellm.completion") as mock_comp:
+            mock_comp.return_value = self._mock_response()
+            call_llm(
+                None,
+                "mistral-large-latest",
+                [],
+                100,
+                None,
+                None,
+                None,
+                None,
+                False,
+                provider="mistral",
+                api_key="sk-mistral",
+            )
+            kwargs = mock_comp.call_args[1]
+            assert kwargs["model"] == "mistral/mistral-large-latest"
+            assert "api_base" not in kwargs
+
+    def test_mistral_passes_custom_base_url(self):
+        with patch("litellm.completion") as mock_comp:
+            mock_comp.return_value = self._mock_response()
+            call_llm(
+                "https://mistral.example.com/v1",
+                "mistral-large-latest",
+                [],
+                100,
+                None,
+                None,
+                None,
+                None,
+                False,
+                provider="mistral",
+                api_key="sk-mistral",
+            )
+            assert mock_comp.call_args[1]["api_base"] == (
+                "https://mistral.example.com/v1"
+            )
+
+
+class TestMistralResolveProvider:
+    """resolve_provider validation and context-window lookup for mistral."""
+
+    def test_requires_model(self):
+        with pytest.raises(ConfigError, match="--model is required"):
+            resolve_provider("mistral", None, "sk", None, None, False)
+
+    def test_requires_key(self, monkeypatch):
+        monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
+        with pytest.raises(ConfigError, match="MISTRAL_API_KEY"):
+            resolve_provider("mistral", "mistral-large-latest", None, None, None, False)
+
+    def test_default_base_url(self, monkeypatch):
+        monkeypatch.setenv("MISTRAL_API_KEY", "sk")
+        monkeypatch.setattr(agent, "_litellm_context_length", lambda s: None)
+        _, api_base, key, _, _ = resolve_provider(
+            "mistral", "mistral-large-latest", None, None, None, False
+        )
+        assert api_base == "https://api.mistral.ai/v1"
+        assert key == "sk"
+
+    def test_custom_base_url_normalized(self, monkeypatch):
+        monkeypatch.setenv("MISTRAL_API_KEY", "sk")
+        monkeypatch.setattr(agent, "_litellm_context_length", lambda s: None)
+        _, api_base, _, _, _ = resolve_provider(
+            "mistral",
+            "mistral-large-latest",
+            None,
+            "https://mistral.example.com",
+            None,
+            False,
+        )
+        assert api_base == "https://mistral.example.com/v1"
+
+    def test_api_key_flag_takes_precedence(self, monkeypatch):
+        monkeypatch.setenv("MISTRAL_API_KEY", "sk-env")
+        monkeypatch.setattr(agent, "_litellm_context_length", lambda s: None)
+        _, _, key, _, _ = resolve_provider(
+            "mistral", "mistral-large-latest", "sk-cli", None, None, False
+        )
+        assert key == "sk-cli"
+
+    def test_context_length_from_litellm(self, monkeypatch):
+        monkeypatch.setenv("MISTRAL_API_KEY", "sk")
+        calls = []
+
+        def fake_litellm(model_str):
+            calls.append(model_str)
+            return 262144
+
+        monkeypatch.setattr(agent, "_litellm_context_length", fake_litellm)
+        _, _, _, ctx, _ = resolve_provider(
+            "mistral", "mistral-large-latest", None, None, None, False
+        )
+        assert ctx == 262144
+        # The probe key matches the call-time model string exactly.
+        assert calls == ["mistral/mistral-large-latest"]
+
+    def test_context_length_unknown_when_unmapped(self, monkeypatch):
+        monkeypatch.setenv("MISTRAL_API_KEY", "sk")
+        monkeypatch.setattr(agent, "_litellm_context_length", lambda s: None)
+        _, _, _, ctx, _ = resolve_provider(
+            "mistral", "some-future-model", None, None, None, False
+        )
+        assert ctx is None
+
+    def test_explicit_max_context_skips_lookup(self, monkeypatch):
+        monkeypatch.setenv("MISTRAL_API_KEY", "sk")
+
+        def boom(model_str):
+            raise AssertionError("litellm probe should not run")
+
+        monkeypatch.setattr(agent, "_litellm_context_length", boom)
+        _, _, _, ctx, _ = resolve_provider(
+            "mistral", "mistral-large-latest", None, None, 131072, False
+        )
+        assert ctx == 131072
+
+    def test_llm_kwargs_carry_provider_and_key(self, monkeypatch):
+        monkeypatch.setenv("MISTRAL_API_KEY", "sk-env")
+        monkeypatch.setattr(agent, "_litellm_context_length", lambda s: None)
+        _, _, _, _, llm_kwargs = resolve_provider(
+            "mistral", "mistral-large-latest", None, None, None, False
+        )
+        assert llm_kwargs["provider"] == "mistral"
+        assert llm_kwargs["api_key"] == "sk-env"
+
+
+class TestMistralProviderValidation:
+    """CLI-level validation for the mistral provider."""
+
+    def test_mistral_requires_model(self, monkeypatch):
+        from swival import agent, config
+
+        monkeypatch.setattr(config, "load_config", lambda _: {})
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["agent", "hello", "--provider", "mistral", "--api-key", "sk"],
+        )
+        with pytest.raises(SystemExit) as exc_info:
+            agent.main()
+        assert exc_info.value.code == 2
+
+    def test_mistral_no_key_errors(self, monkeypatch):
+        from swival import agent, config
+
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["agent", "hello", "--provider", "mistral", "--model", "mistral-large-latest"],
+        )
+        monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
+        monkeypatch.setattr(config, "load_config", lambda *a, **kw: {})
+        with pytest.raises(SystemExit) as exc_info:
+            agent.main()
+        assert exc_info.value.code == 2
+
+    def test_mistral_env_var_used(self, monkeypatch, tmp_path):
+        from swival import agent, config
+
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "agent",
+                "hello",
+                "--provider",
+                "mistral",
+                "--model",
+                "mistral-large-latest",
+                "--no-system-prompt",
+                "--base-dir",
+                str(tmp_path),
+            ],
+        )
+        monkeypatch.setenv("MISTRAL_API_KEY", "sk-mistral-env")
+        monkeypatch.setattr(config, "load_config", lambda *a, **kw: {})
+        monkeypatch.setattr(agent, "_litellm_context_length", lambda s: None)
+
+        captured = {}
+
+        def fake_call_llm(*args, **kwargs):
+            captured["api_key"] = kwargs.get("api_key")
+            captured["provider"] = kwargs.get("provider")
+            captured["base_url"] = args[0] if args else None
+            msg = types.SimpleNamespace(
+                content="done", tool_calls=None, role="assistant"
+            )
+            msg.get = lambda key, default=None: getattr(msg, key, default)
+            return msg, "stop"
+
+        monkeypatch.setattr(agent, "call_llm", fake_call_llm)
+        agent.main()
+        assert captured["api_key"] == "sk-mistral-env"
+        assert captured["provider"] == "mistral"
+        assert captured["base_url"] == "https://api.mistral.ai/v1"
+
+    def test_mistral_cli_key_takes_precedence(self, monkeypatch, tmp_path):
+        from swival import agent, config
+
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "agent",
+                "hello",
+                "--provider",
+                "mistral",
+                "--model",
+                "mistral-large-latest",
+                "--api-key",
+                "sk-mistral-cli",
+                "--no-system-prompt",
+                "--base-dir",
+                str(tmp_path),
+            ],
+        )
+        monkeypatch.setenv("MISTRAL_API_KEY", "sk-mistral-env")
+        monkeypatch.setattr(config, "load_config", lambda *a, **kw: {})
+        monkeypatch.setattr(agent, "_litellm_context_length", lambda s: None)
+
+        captured = {}
+
+        def fake_call_llm(*args, **kwargs):
+            captured["api_key"] = kwargs.get("api_key")
+            msg = types.SimpleNamespace(
+                content="done", tool_calls=None, role="assistant"
+            )
+            msg.get = lambda key, default=None: getattr(msg, key, default)
+            return msg, "stop"
+
+        monkeypatch.setattr(agent, "call_llm", fake_call_llm)
+        agent.main()
+        assert captured["api_key"] == "sk-mistral-cli"
+
+
+class TestMistralProfileIntegration:
+    """A profile with provider=mistral resolves through the config pipeline."""
+
+    def test_profile_sets_mistral(self):
+        from swival.config import resolve_profile_config, apply_config_to_args
+
+        args = TestProfileProviderIntegration._make_args(profile="mistral-main")
+        config = {
+            "profiles": {
+                "mistral-main": {
+                    "provider": "mistral",
+                    "model": "mistral-large-latest",
+                },
+            }
+        }
+        resolve_profile_config(args, config)
+        apply_config_to_args(args, config)
+        assert args.provider == "mistral"
+        assert args.model == "mistral-large-latest"
+
+
+class TestMistralContentListResponse:
+    """Regression: Mistral returns content as a list of blocks (thinking +
+    text). litellm's native mistral provider flattens it; these tests pin the
+    response shape end-to-end through the litellm transform, so a litellm
+    upgrade that changes the native provider's handling fails loudly here."""
+
+    _RAW_RESPONSE = {
+        "id": "b51deaaa003a4ebbbb631f732c0a153c",
+        "choices": [
+            {
+                "finish_reason": "stop",
+                "index": 0,
+                "logprobs": None,
+                "message": {
+                    "content": [
+                        {
+                            "type": "thinking",
+                            "thinking": [
+                                {"type": "text", "text": "Let me think..."}
+                            ],
+                        },
+                        {"type": "text", "text": "@@ profile @@\nlanguage: rust\n"},
+                    ],
+                    "refusal": None,
+                    "role": "assistant",
+                },
+            }
+        ],
+        "created": 1791448191,
+        "model": "mistral-large-latest",
+        "object": "chat.completion",
+        "usage": {
+            "completion_tokens": 100,
+            "prompt_tokens": 50,
+            "total_tokens": 150,
+        },
+    }
+
+    def _transform(self):
+        """Run the raw response through the native mistral transform."""
+        import httpx
+        from litellm.llms.mistral.chat.transformation import MistralConfig
+        from litellm.types.utils import ModelResponse
+
+        raw = httpx.Response(
+            200,
+            json=self._RAW_RESPONSE,
+            headers={"content-type": "application/json"},
+        )
+        model_response = ModelResponse(
+            id="chatcmpl-test",
+            created=1791448191,
+            model="mistral-large-latest",
+            object="chat.completion",
+        )
+        logging_obj = MagicMock()
+        return MistralConfig().transform_response(
+            model="mistral-large-latest",
+            raw_response=raw,
+            model_response=model_response,
+            logging_obj=logging_obj,
+            request_data={},
+            messages=[],
+            optional_params={},
+            litellm_params={},
+            encoding=None,
+        )
+
+    def test_native_mistral_transform_flattens_content_list(self):
+        response = self._transform()
+        message = response.choices[0].message
+        assert message.content == "@@ profile @@\nlanguage: rust\n"
+        assert message.reasoning_content == "Let me think..."
+
+    def test_surviving_message_feeds_swival_content_accessor(self):
+        # The flattened message must yield the answer text through the same
+        # accessor the audit pipeline uses.
+        from swival._msg import _msg_content
+
+        response = self._transform()
+        assert _msg_content(response.choices[0].message) == (
+            "@@ profile @@\nlanguage: rust\n"
+        )
+
+
+class TestMistralPricing:
+    """The mistral provider prices through litellm's hosted cost map."""
+
+    def test_mistral_priced_from_hidden_cost(self):
+        resp = types.SimpleNamespace(
+            usage=types.SimpleNamespace(prompt_tokens=100, completion_tokens=10),
+            _hidden_params={"response_cost": 0.005},
+        )
+        obs = agent._response_cost_observation(
+            resp, "mistral/mistral-large-latest", "mistral"
+        )
+        assert obs.status == "known"
+        assert obs.usd == pytest.approx(0.005)
+
+    def test_mistral_not_in_cost_not_applicable(self):
+        # mistral is a hosted, billed provider: it must not be lumped in with
+        # the unpriced local providers.
+        assert "mistral" not in agent._COST_NOT_APPLICABLE_PROVIDERS
+
+
+# ---------------------------------------------------------------------------
 # Google provider
 # ---------------------------------------------------------------------------
 

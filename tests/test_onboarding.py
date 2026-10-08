@@ -423,6 +423,29 @@ class TestRunOnboarding:
         assert profile["model"] == "claude-opus-5-5"
         assert profile["api_key"] == "sk-ant-test"
 
+    def test_successful_mistral_with_env_var(self, tmp_path, monkeypatch):
+        cfg_dir = tmp_path / "cfg"
+        monkeypatch.setattr("swival.onboarding.global_config_dir", lambda: cfg_dir)
+        monkeypatch.setattr("swival.onboarding._browse_models", lambda *a, **k: None)
+        _patch_prompt_sequence(
+            monkeypatch,
+            [
+                "2",  # Quick setup
+                "7",  # Mistral
+                "2",  # Type a model id
+                "mistral-large-latest",  # model
+                "1",  # I'll set MISTRAL_API_KEY myself
+                "",  # skip context window
+                "1",  # Yes, write config
+            ],
+        )
+        result = run_onboarding()
+        assert result is not None
+        profile = _parse_default_profile(result.read_text())
+        assert profile["provider"] == "mistral"
+        assert profile["model"] == "mistral-large-latest"
+        assert "api_key" not in profile
+
     def test_successful_llamacpp_with_optional_model(self, tmp_path, monkeypatch):
         cfg_dir = tmp_path / "cfg"
         monkeypatch.setattr("swival.onboarding.global_config_dir", lambda: cfg_dir)
@@ -451,7 +474,7 @@ class TestRunOnboarding:
             monkeypatch,
             [
                 "2",  # Quick setup
-                "8",  # Generic OpenAI-compatible
+                "9",  # Generic OpenAI-compatible
                 "http://localhost:11434",  # base URL
                 "qwen3:32b",  # model
                 "2",  # Enter API key now
@@ -497,7 +520,7 @@ class TestRunOnboarding:
                 "y",  # Default server
                 "1",  # Auto-detect model
                 "2",  # Start over
-                "4",  # ChatGPT (second attempt)
+                "4",  # ChatGPT (second attempt)  
                 "gpt-4.1",  # model
                 "",  # skip reasoning effort
                 "1",  # Yes, write config
@@ -519,7 +542,7 @@ class TestRunOnboarding:
             monkeypatch,
             [
                 "2",  # Quick setup
-                "4",  # ChatGPT
+                "4",  # ChatGPT  
                 "gpt-4.1",
                 "",
                 "1",  # Yes, write config

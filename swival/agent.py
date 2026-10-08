@@ -186,6 +186,7 @@ _GOOGLE_PROVIDER = "google"
 CHATGPT_PROVIDER_DOCS_URL = "https://docs.litellm.ai/docs/providers/chatgpt"
 _APPLEFM_DEFAULT_BASE = "http://127.0.0.1:1976/v1"
 _APPLEFM_DROP_LOGGED: set[str] = set()
+_MISTRAL_DEFAULT_BASE = "https://api.mistral.ai/v1"
 
 _IMAGE_SYNTHETIC_PREFIX = "[image]"
 
@@ -4905,6 +4906,11 @@ def _resolve_model_str(provider: str, model_id: str) -> str:
             else model_id
         )
         return f"openrouter/{bare}"
+    elif provider == "mistral":
+        # The native provider matters beyond branding: litellm's mistral
+        # config flattens content-list responses (thinking + text blocks),
+        # which the generic openai/ path does not handle.
+        return f"mistral/{model_id.removeprefix('mistral/')}"
     elif provider in ("generic", "llamacpp", "applefm"):
         return f"openai/{model_id}"
     elif provider == "chatgpt":
@@ -6697,6 +6703,13 @@ def call_llm(
         }
         if base_url:
             kwargs["api_base"] = base_url
+    elif provider == "mistral":
+        kwargs = {
+            "api_key": api_key,
+            "extra_headers": {"User-Agent": _swival_user_agent(user_agent)},
+        }
+        if base_url:
+            kwargs["api_base"] = base_url
     elif provider in ("generic", "llamacpp", "applefm"):
         kwargs = {
             "api_base": base_url,
@@ -6951,6 +6964,7 @@ def call_llm(
             "openrouter",
             "anthropic",
             "applefm",
+            "mistral",
         )
         and verbose
         and call_kind == "agent"
@@ -7932,6 +7946,7 @@ def build_parser():
             "llamacpp",
             "huggingface",
             "openrouter",
+            "mistral",
             "generic",
             "applefm",
             "google",
@@ -7943,7 +7958,7 @@ def build_parser():
             "command",
         ],
         default=_UNSET,
-        help="LLM provider: lmstudio (local), llamacpp (llama.cpp server, auto-discovers model), huggingface (HF API), openrouter (multi-provider API), anthropic (Anthropic Messages API with an API key), generic (any OpenAI-compatible server), applefm (experimental: Apple Foundation Models local server, defaults to --model pcc / Private Cloud Compute; on-device 'system' has a tiny context window; server at http://127.0.0.1:1976/v1), google (Gemini via OpenAI-compatible endpoint), geap (Gemini Enterprise Agent Platform / Vertex AI, auth via Google Cloud credentials), chatgpt (ChatGPT Plus/Pro subscription via OAuth), bedrock (AWS Bedrock, auth via AWS credential chain), command (external command as LLM, --model is the command to run). 'vertexai' is an alias for 'geap'.",
+        help="LLM provider: lmstudio (local), llamacpp (llama.cpp server, auto-discovers model), huggingface (HF API), openrouter (multi-provider API), mistral (Mistral API), anthropic (Anthropic Messages API with an API key), generic (any OpenAI-compatible server), applefm (experimental: Apple Foundation Models local server, defaults to --model pcc / Private Cloud Compute; on-device 'system' has a tiny context window; server at http://127.0.0.1:1976/v1), google (Gemini via OpenAI-compatible endpoint), geap (Gemini Enterprise Agent Platform / Vertex AI, auth via Google Cloud credentials), chatgpt (ChatGPT Plus/Pro subscription via OAuth), bedrock (AWS Bedrock, auth via AWS credential chain), command (external command as LLM, --model is the command to run). 'vertexai' is an alias for 'geap'.",
     )
     output_group.add_argument(
         "-q",
@@ -9284,6 +9299,24 @@ def resolve_provider(
             context_length = catalog_context_length(
                 "anthropic", model_id, base_url, resolved_key
             )
+    elif provider == "mistral":
+        if not model:
+            raise ConfigError("--model is required when --provider is mistral")
+        api_base = _normalize_openai_base(base_url or _MISTRAL_DEFAULT_BASE)
+        model_id = model
+        resolved_key = api_key or os.environ.get("MISTRAL_API_KEY")
+        if not resolved_key:
+            raise ConfigError(
+                "--api-key or MISTRAL_API_KEY env var required for mistral provider"
+            )
+        context_length = max_context_tokens
+        if context_length is None:
+            # Route through the mistral/ key so the lookup matches call time
+            # (mirrors the openrouter branch's double-prefix handling).
+            context_length = _litellm_context_length(
+                _resolve_model_str("mistral", model_id)
+            )
+
     elif provider == "llamacpp":
         api_base = _normalize_openai_base(base_url or "http://127.0.0.1:8080")
         if model:

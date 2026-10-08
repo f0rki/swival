@@ -26,6 +26,7 @@ GOOGLE_OPENAI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
 ANTHROPIC_API_BASE = "https://api.anthropic.com"
 # Only used to list models. LiteLLM sets its own version for chat requests.
 ANTHROPIC_API_VERSION = "2026-10-21"
+MISTRAL_DEFAULT_BASE = "https://api.mistral.ai/v1"
 
 LMSTUDIO_DEFAULT_BASE = "http://127.0.0.1:1234"
 LLAMACPP_DEFAULT_BASE = "http://127.0.0.1:8080"
@@ -692,6 +693,35 @@ def _fetch_openrouter(base_url: str | None, api_key: str | None, timeout: float)
     return Catalog(entries, source="OpenRouter")
 
 
+def _fetch_mistral(base_url: str | None, api_key: str | None, timeout: float):
+    key = api_key or os.environ.get("MISTRAL_API_KEY")
+    if not key:
+        raise CatalogUnavailable(
+            "listing Mistral models requires an API key",
+            hint="set MISTRAL_API_KEY or api_key in your config",
+        )
+    base = _openai_base(base_url or MISTRAL_DEFAULT_BASE)
+    data = _get_json(f"{base}/models", key, timeout)
+    raw = data.get("data") or []
+    entries = []
+    for m in raw:
+        model_id = m.get("id")
+        if not isinstance(model_id, str):
+            continue
+        capabilities = m.get("capabilities") or {}
+        entries.append(
+            ModelEntry(
+                id=model_id,
+                display_name=m.get("name"),
+                context_length=m.get("max_context_length"),
+                supports_tools=bool(capabilities.get("function_calling")),
+            )
+        )
+    if not entries:
+        raise CatalogUnavailable("the Mistral endpoint reports no models")
+    return Catalog(entries, source="Mistral")
+
+
 def _fetch_google(base_url: str | None, api_key: str | None, timeout: float):
     key = (
         api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("OPENAI_API_KEY")
@@ -991,6 +1021,7 @@ _FETCHERS = {
     "applefm": _fetch_applefm,
     "huggingface": _fetch_huggingface,
     "openrouter": _fetch_openrouter,
+    "mistral": _fetch_mistral,
     "google": _fetch_google,
     "chatgpt": _fetch_chatgpt,
     "anthropic": _fetch_anthropic,

@@ -7,6 +7,7 @@ Swival supports local, hosted, and API-based model providers:
 - [HuggingFace Inference API](#huggingface-inference-api) — hosted inference
 - [OpenRouter](#openrouter) — multi-provider access through a single API
 - [Anthropic](#anthropic) — Claude models through the Anthropic API with an API key
+- [Mistral](#mistral) — Mistral's hosted API (mistral-large, magistral, codestral, ...)
 - [Generic (OpenAI-compatible)](#generic-openai-compatible) — any OpenAI-compatible server
 - [Apple Foundation Models](#apple-foundation-models) — experimental, local Apple Foundation Models server
 - [Google Gemini API](#google-gemini-api) — Google's models via API key
@@ -218,6 +219,21 @@ Swival adds `/v1/messages` itself and drops a trailing `/v1`.
 swival --provider anthropic --model claude-opus-5-5 \
     --base-url https://llm-gateway.example.com "task"
 ```
+
+## Mistral
+
+The `mistral` provider connects to [Mistral's API](https://docs.mistral.ai/) at `https://api.mistral.ai/v1` (override with `--base-url` for compatible endpoints). `--model` is required and authentication comes from `MISTRAL_API_KEY` or `--api-key`.
+
+```sh
+export MISTRAL_API_KEY=...
+swival --provider mistral --model mistral-large-latest "task"
+```
+
+Pass bare model identifiers like `mistral-large-latest`. If you accidentally include the provider prefix (e.g. `mistral/mistral-large-latest`), Swival detects and corrects the double prefix.
+
+Swival routes through LiteLLM's native Mistral provider, which understands Mistral-specific response shapes — reasoning models such as `magistral-*` return their thinking as content blocks, and the native provider splits those into reasoning and answer text instead of failing response parsing.
+
+When `--max-context-tokens` is not set, Swival looks the window up in LiteLLM's model registry; set the flag explicitly if your model is not listed there.
 
 ## llama.cpp
 
